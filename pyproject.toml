@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mergereceipt"
+version = "1.0.0"
+description = "The work of one model, checked by a different one — with a one-screen receipt per landing"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Gamakon Ltd" }]
+keywords = ["ai", "agents", "code-review", "git", "llm", "cli"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Version Control :: Git",
+]
+
+[project.urls]
+Homepage = "https://mergereceipt.com"
+Repository = "https://github.com/Gamakon/mergereceipt"
+Issues = "https://github.com/Gamakon/mergereceipt/issues"
+Workflow = "https://github.com/Gamakon/mergereceipt/blob/main/WORKFLOW.md"
+
+[project.scripts]
+mergereceipt = "mergereceipt.cli:main"
+
+[tool.setuptools]
+packages = ["mergereceipt"]

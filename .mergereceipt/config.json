@@ -1,0 +1,16 @@
+{
+  "worker": {
+    "name": "claude/fable-5-2",
+    "command": "claude -p --model claude-fable-5-2"
+  },
+  "checker": {
+    "name": "openai/codex-default",
+    "command": "codex exec -s read-only -"
+  },
+  "gates": [
+    "pytest -q"
+  ],
+  "queue": {
+    "kind": "todo"
+  }
+}

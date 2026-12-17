@@ -80,6 +80,11 @@ never set the verdict. If the plan carries `## Settled` or `## Declined`,
 those are the worker's dispositions of earlier findings: re-raise one only
 with a consequence its line does not answer.
 
+An untracked plan file, and untracked records under `.mergereceipt/checks/`,
+`.mergereceipt/receipts/` or `.mergereceipt/audits/`, are this tool's
+working files: their being untracked is not in itself a finding or a note.
+`.mergereceipt/config.json` is reviewable work.
+
 End with one line, exactly `verdict: land` or `verdict: fix`. Only a
 finding — a defect this diff introduces, with its consequence named above
 — makes `fix`; notes, polish and out-of-scope items never do.
@@ -1955,7 +1960,10 @@ def cmd_check(args):
         if plan:
             plan_path, plan_text = plan
             plan_clause = " to implement the plan below"
-            plan_block = "\nPLAN:\n%s\n" % plan_text
+            # the file's name lets the checker recognise the plan
+            # among the untracked files, under whatever spelling
+            plan_block = "\nPLAN (from %s):\n%s\n" % (
+                _display(plan_path), plan_text)
         # the checker is told what it is not seeing; the note is prompt
         # context, not subject — the digest binds the diff alone
         shown = subject
@@ -2536,6 +2544,11 @@ def cmd_land(args):
     print(("receipt and %d check record(s) staged" % len(records)
            if records else "receipt staged")
           + " — `git add` your own changes, then commit them together.")
+    if bound is None and consumed:
+        # every landing consumes the checks before it; said aloud when
+        # an unchecked one takes a review of other work with it
+        print("note: %d earlier check(s) went with this unchecked landing "
+              "— work they reviewed needs a fresh check." % len(consumed))
     print(_audit_offer())
     if gate_failed:
         raise SystemExit(1)
@@ -2872,8 +2885,23 @@ INSTALL_HINTS = """\
   or carry on with 'other' if you have your own agent command."""
 
 
+def _alias_names():
+    """The names `init` composes from each CLI's fallback list: aliases
+    for whatever the vendor currently points them at."""
+    out = set()
+    for cli, entry in KNOWN_CLIS.items():
+        for model in entry["models"]:
+            out.add("%s/%s-default" % (entry["vendor"], cli)
+                    if model == "default" and "default_template" in entry
+                    else "%s/%s" % (entry["vendor"], model))
+    return out
+
+
 def _ask(label, default):
     if not sys.stdin.isatty():
+        # the answer taken is shown: a question followed by nothing
+        # reads as a hang
+        print("%s: %s" % (label, default))
         return default
     reply = input("%s [%s]: " % (label, default)).strip()
     return reply or default
@@ -3185,18 +3213,24 @@ Whether a change needs a check is your call, and declining is normal:
 a basic change lands `mergereceipt land <id> --unchecked "<short
 why>"`, the reason sized to the diff — four words for a typo fix.
 For scoped work the checker's leverage is highest before code
-exists: write PLAN.md and run `mergereceipt check PLAN.md` first; a
-finding you reject is one line under the plan's `## Settled` (what —
-why not).
+exists: write PLAN.md and run `mergereceipt check PLAN.md` first. It
+ends `verdict: build` (go ahead) or `verdict: revise` (change the
+plan, then check it again); a finding you reject is one line under
+the plan's `## Settled` (what — why not).
 Before committing substantive work: `mergereceipt check` (it
-carries the file this landing's plan check reviewed, as it stands),
-then route every finding — a defect the diff introduces: fix;
-pre-existing or out of scope: queue it rather than fix it in this
-diff, unless leaving it is worse (a security hole, or something this
-diff depends on); not worth a ticket: one list item under the plan's
-`## Declined` (what — why) — `land` copies those items onto the
-receipt from the plan the bound check saw; wrong: one `## Settled`
-line. On `verdict: land`, stop checking and land. Notes go to the
+carries the file this landing's plan check reviewed, as it stands).
+It ends `verdict: land` or `verdict: fix`. Route every finding:
+
+- a defect the diff introduces: fix it;
+- pre-existing or out of scope: queue it rather than fix it in this
+  diff, unless leaving it is worse (a security hole, or something
+  this diff depends on);
+- not worth a queue line: one list item under the plan's
+  `## Declined` (what — why) — `land` copies those items onto the
+  receipt from the plan the bound check saw;
+- wrong: one line under the plan's `## Settled`.
+
+On `verdict: land`, stop checking and land. Notes go to the
 queue or a decline, are dropped, or get a trivial fix landed with
 `--stale-ok "<why>"`; if the change is more than trivial, check again.
 Ten checks on one landing means the item is too big or the loop is
@@ -3717,6 +3751,14 @@ def cmd_init(args):
     if unchanged:
         print("\nnothing to change — %s is as it was." % config.PATH)
         return
+    for role in ("worker", "checker"):
+        if cfg[role]["name"] in _alias_names():
+            print("note: the %s's name `%s` is an alias — receipts record "
+                  "it as typed, not the model behind it. For an exact id, "
+                  "rerun `mergereceipt init --force`%s."
+                  % (role, cfg[role]["name"],
+                     ", or pass `--worker-name` on a run"
+                     if role == "worker" else ""))
     print("\nwrote %s — plain JSON, yours to edit anytime." % config.PATH)
     print("Next: commit it — `git add .mergereceipt && git commit` — then "
           "run `mergereceipt status`.")

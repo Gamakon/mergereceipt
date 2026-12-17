@@ -183,7 +183,8 @@ title, it takes the UTC date and time, as in `20261103-2015`. A taken
 id gets `-2`, `-3` and so on, and `land` prints the id it chose and
 where it came from.
 
-A review ends with a `verdict:` line, and a reply without one is not
+A review ends with a `verdict:` line: `build` or `revise` for a plan
+check, `land` or `fix` for a diff check. A reply without one is not
 a check: `check` keeps it as a `<stamp>.noverdict.md` stub that binds
 nothing, and exits non-zero. It is not retried: the usual cause is
 something answering in the checker's place, such as a session hook

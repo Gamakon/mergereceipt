@@ -635,6 +635,30 @@ def test_init_agent_docs_created_when_none_exist(tmp_path, monkeypatch):
     assert "## MergeReceipt" in (tmp_path / "AGENTS.md").read_text()
 
 
+def _init_with_worker(command):
+    run("init", "--no-ping", "--worker-name", "a/x", "--worker-cmd", command,
+        "--checker-name", "b/y", "--checker-cmd", "cat", "--queue", "todo")
+
+
+def test_docs_block_names_every_verdict_and_lists_the_routes(
+        tmp_path, monkeypatch):
+    block = cli.AGENT_DOCS_BLOCK
+    for verdict in ("build", "revise", "land", "fix"):
+        assert "`verdict: %s`" % verdict in block
+    assert sum(line.startswith("- ") for line in block.splitlines()) == 4
+    # the list sits inside the tool-owned span, and a refresh of a
+    # current block changes nothing
+    monkeypatch.chdir(tmp_path)
+    git_init()
+    at_terminal(monkeypatch)
+    _init_with_worker("cat")
+    text = (tmp_path / "AGENTS.md").read_text()
+    begin, end = text.index("<!-- mergereceipt docs"), text.index(cli.DOCS_END)
+    assert begin < text.index("- wrong:") < end
+    run("init", "--refresh-docs")
+    assert (tmp_path / "AGENTS.md").read_text() == text
+
+
 def test_init_prose_mention_gets_neither_block(tmp_path, monkeypatch):
     """A doc mentioning mergereceipt in its own words counts as covered
     and gets no pointer block — and must not receive a floating retro
@@ -1163,6 +1187,102 @@ def test_init_ping_repick_keeps_the_timeout(tmp_path, monkeypatch):
     worker = config.load()["worker"]
     assert worker["command"] == "claude -p --model opus"
     assert worker["timeout"] == 900
+
+
+def test_init_names_an_alias_it_saved_after_a_repick(
+        tmp_path, monkeypatch, capsys):
+    """The note judges the config as finally saved: an exact id that
+    failed its ping and was re-picked as `opus` is announced."""
+    force_repo(tmp_path, monkeypatch)
+    pings = iter([False, True, True])
+    monkeypatch.setattr(cli, "_ping", lambda entry: next(pings))
+    enter_through(monkeypatch)
+    run("init", "--force", "--no-agent-docs")
+    assert config.load()["worker"]["name"] == "claude/opus"
+    out = capsys.readouterr().out
+    assert "note: the worker's name `claude/opus` is an alias" in out
+    assert "--worker-name" in out
+    assert "the checker's name" not in out
+
+
+@pytest.mark.parametrize("worker, checker, said, unsaid", [
+    ("claude/opus", "b/y", ["worker's name `claude/opus`"], ["checker's"]),
+    ("claude/claude-opus-5-5", "openai/codex-default",
+     ["checker's name `openai/codex-default`"], ["worker's name"]),
+    ("claude/claude-opus-5-5", "openai/gpt-x", [], ["is an alias"]),
+])
+def test_init_notes_an_alias_on_record(
+        tmp_path, monkeypatch, capsys, worker, checker, said, unsaid):
+    monkeypatch.chdir(tmp_path)
+    git_init()
+    run("init", "--no-ping", "--no-agent-docs", "--worker-name", worker,
+        "--worker-cmd", "cat", "--checker-name", checker,
+        "--checker-cmd", "cat", "--queue", "todo")
+    out = capsys.readouterr().out
+    for text in said:
+        assert text in out
+    for text in unsaid:
+        assert text not in out
+
+
+def test_init_without_a_terminal_shows_the_answer_it_took(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    git_init()
+    run("init", "--no-ping", "--worker-name", "a/x", "--worker-cmd", "cat",
+        "--checker-name", "b/y", "--checker-cmd", "cat")
+    out = capsys.readouterr().out
+    assert "\n  pick: " in out            # the queue menu's default
+    assert "? y/n: n\n" in out            # the agent-docs question
+
+
+def test_an_unchecked_landing_says_it_took_checks_with_it(repo, capsys):
+    (repo / "PLAN.md").write_text("# plan\n")
+    run("check", "PLAN.md")
+    (repo / "f.txt").write_text("cleanup\n")
+    capsys.readouterr()
+    run("land", "cleanup", "--unchecked", "typo")
+    assert ("note: 1 earlier check(s) went with this unchecked landing"
+            in capsys.readouterr().out)
+
+
+def test_a_landing_with_nothing_to_take_or_a_bound_check_stays_quiet(
+        repo, capsys):
+    (repo / "f.txt").write_text("one\n")
+    run("land", "bare", "--unchecked", "typo")
+    assert "went with this unchecked landing" not in capsys.readouterr().out
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                    "commit", "-q", "-am", "one"], check=True)
+    for flags in ((), ("--unchecked", "why")):
+        (repo / "f.txt").write_text("more %s\n" % (flags,))
+        run("check")
+        capsys.readouterr()
+        run("land", "bound%d" % len(flags), *flags)
+        assert ("went with this unchecked landing"
+                not in capsys.readouterr().out)
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-q", "-am", "more"], check=True)
+
+
+def test_the_diff_prompt_names_the_plan_file_and_the_tools_records(
+        repo, capsys):
+    write_config(checker_command=ECHO_CHECKER)
+    (repo / "notes-for-x.md").write_text("# plan\n")
+    (repo / "stray.txt").write_text("unrelated\n")
+    (repo / "f.txt").write_text("changed\n")
+    run("check", "--plan", "./notes-for-x.md")
+    prompt = capsys.readouterr().out
+    assert "PLAN (from ./notes-for-x.md):\n# plan" in prompt
+    assert "is not in itself a finding or a note" in prompt
+    assert "`.mergereceipt/config.json` is reviewable work" in prompt
+    assert "  stray.txt\n" in prompt and "  notes-for-x.md\n" in prompt
+    subprocess.run(["git", "checkout", "-q", "f.txt"], check=True)
+    os.remove("notes-for-x.md")
+    (repo / "f.txt").write_text("again\n")
+    for name in os.listdir(cli.CHECKS):
+        os.remove(os.path.join(cli.CHECKS, name))
+    run("check")
+    assert "PLAN (from" not in capsys.readouterr().out
 
 
 def test_init_summary_shows_a_role_timeout(tmp_path, monkeypatch, capsys):
@@ -5370,7 +5490,7 @@ def test_a_decline_recorded_in_the_plan_reaches_the_next_fresh_check(repo, capsy
     run("check", "--plan", "PLAN.md")
     prompt = capsys.readouterr().out
     assert "## Declined\n\n- eight reasons where one word serves" in prompt
-    assert prompt.index("PLAN:") < prompt.index("- eight reasons") < prompt.index("DIFF:")
+    assert prompt.index("PLAN (from PLAN.md):") < prompt.index("- eight reasons") < prompt.index("DIFF:")
 
 
 def test_docs_block_names_the_decline_branch():
@@ -5378,7 +5498,7 @@ def test_docs_block_names_the_decline_branch():
     assert "## Declined" in cli.AGENT_DOCS_BLOCK
     assert "the plan the bound check saw" in cli.AGENT_DOCS_BLOCK
     # a decline is a list item: a bare line is not lifted
-    assert "one list item under the plan's\n`## Declined`" in cli.AGENT_DOCS_BLOCK
+    assert "one list item under the plan's\n  `## Declined`" in cli.AGENT_DOCS_BLOCK
     assert "copies those items" in cli.AGENT_DOCS_BLOCK
 
 
@@ -6347,7 +6467,7 @@ def test_a_diff_check_carries_the_landings_plan_without_the_flag(repo, capsys):
     run("check")
     out = capsys.readouterr().out
     assert "plan: PLAN.md (plan check %s)" % plan_check[:-3] in out
-    assert out.index("PLAN:") < out.index("- one word serves") < out.index("DIFF:")
+    assert out.index("PLAN (from PLAN.md):") < out.index("- one word serves") < out.index("DIFF:")
     text = open(os.path.join(cli.CHECKS, _stamps()[-1]), encoding="utf-8").read()
     assert re.search(r"; from PLAN\.md\):\n# plan\n", text)
     run("land", "carried")
@@ -6357,7 +6477,7 @@ def test_a_diff_check_carries_the_landings_plan_without_the_flag(repo, capsys):
     capsys.readouterr()
     run("check")
     captured = capsys.readouterr()
-    assert "plan:" not in captured.out and "PLAN:" not in captured.out
+    assert "plan:" not in captured.out and "PLAN (from" not in captured.out
     assert "plan check" not in captured.err
     text = open(os.path.join(cli.CHECKS, _stamps()[-1]), encoding="utf-8").read()
     assert "PLAN (verbatim" not in text

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mergereceipt"
-version = "1.0.1"
+version = "1.1.0"
 description = "The work of one model, checked by a different one — with a one-screen receipt per landing"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -9,18 +9,21 @@ For any agent working in a repository that uses MergeReceipt.
    a short reason (step 4). For scoped work, write the plan down (a
    short file is fine) and run `mergereceipt check PLAN.md` — an
    independent checker on a different model reviews it before work
-   starts; its leverage is highest here, before code exists. Fix what
-   must change; a finding you reject becomes one line under `## Settled`
-   (what, and why not), and any requirement text it supersedes is
-   rewritten, not left to contradict it. The file is scratch — one
+   starts; its leverage is highest here, before code exists. It ends
+   `verdict: build` (go ahead) or `verdict: revise` (change the plan,
+   then check it again). Fix what must change; a finding you reject
+   becomes one line under `## Settled` (what, and why not), and any
+   requirement text it supersedes is rewritten, not left to
+   contradict it. The file is scratch — one
    item, one plan, overwritten each time; the check record keeps it
    verbatim.
 2. **Work.** The tool adds nothing here.
 3. **Check.** `mergereceipt check` — once this landing has a plan
    check, every diff check carries that plan file as it stands and
    prints `plan: <file>` (`--plan <file>` names another): a
-   disposition the checker never sees cannot stop a re-raise. Route
-   every finding, no exceptions:
+   disposition the checker never sees cannot stop a re-raise. It
+   ends `verdict: land` or `verdict: fix`. Route every finding, no
+   exceptions:
    - a defect this diff introduces → fix it now;
    - anything pre-existing or out of scope → queue it rather than fix
      it in this diff, unless leaving it is worse: a security hole, or
@@ -69,7 +72,9 @@ Rules:
   path, not an exception — declining a check is the worker's call.
   Use it when honest, never to shrug off findings — and size the
   reason to the diff: a four-word fix earns a four-word reason, not
-  a paragraph.
+  a paragraph. Every landing takes the checks before it along, so an
+  unchecked landing in the middle of other work uses up that work's
+  plan check: land the work in progress first, or re-check it after.
 - `mergereceipt status` answers "am I off the path, and what's
   next?" — a refused `land` is a stop, and a `git commit` that went
   past one shows there as an unreceipted commit. Audit belongs to the

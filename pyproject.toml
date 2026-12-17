@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mergereceipt"
-version = "1.0.0"
+version = "1.0.1"
 description = "The work of one model, checked by a different one — with a one-screen receipt per landing"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -13,6 +13,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Gamakon Ltd" }]
 keywords = ["ai", "agents", "code-review", "git", "llm", "cli"]
 classifiers = [
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",

@@ -189,6 +189,10 @@ def isolated_model_lists(monkeypatch, tmp_path_factory):
 def repo(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     subprocess.run(["git", "init", "-q"], check=True)
+    # no background maintenance: its lock file comes and goes under
+    # `.git` on its own clock, and tests compare directory listings
+    for key, value in (("maintenance.auto", "false"), ("gc.auto", "0")):
+        subprocess.run(["git", "config", key, value], check=True)
     (tmp_path / "f.txt").write_text("original\n")
     write_config()
     # config is committed, as in any onboarded repo — config changes

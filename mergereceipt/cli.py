@@ -1933,9 +1933,37 @@ def _review(entry, prompt, mode):
                 raise
 
 
+def _agents(cfg):
+    """The checker, then the backup when the config names one: the
+    order `check` and `audit` try them in."""
+    return [cfg["checker"]] + ([cfg["backup"]] if "backup" in cfg else [])
+
+
+def _falling_back(entry, why, nxt, stub=None):
+    """The one loud line for a checker that could not answer and the
+    backup taking its place — on the terminal, and in the stub when
+    there is one. `why` is flattened: an agent error carries its
+    output's last lines."""
+    why = " / ".join(l.strip() for l in str(why).splitlines() if l.strip())
+    print("!! checker %s unavailable (%s)%s — falling back to backup %s"
+          % (entry["name"], why, " — recorded as %s" % stub if stub else "",
+             nxt["name"]), file=sys.stderr, flush=True)
+
+
+def _unavailable(mode, entry, exc, nxt):
+    """A failed checker call, on the record before the backup runs: a
+    stub named `.unavailable.md`, which `_is_stamp` rejects as it does
+    `.timeout.md`, so it binds and counts nothing."""
+    stub = os.path.join(CHECKS, _filestamp() + ".unavailable.md")
+    _write(stub, "# checker unavailable\nmode: %s\nchecker: %s\n%s\n"
+                 "— no findings; fell back to %s\n"
+                 % (mode, entry["name"], exc, nxt["name"]))
+    _falling_back(entry, exc, nxt, stub)
+
+
 def cmd_check(args):
     cfg = config.load()
-    worker, checker = _worker_name(args, cfg), cfg["checker"]["name"]
+    worker = _worker_name(args, cfg)
     # The record carries the plan verbatim: the diff's bytes end up in the
     # landing commit, a plan file is scratch — overwritten per item, so the
     # per-item record is the only place its text survives.
@@ -1974,8 +2002,22 @@ def cmd_check(args):
         prompt = PROMPT_WORK.format(worker=worker, plan_clause=plan_clause,
                                     plan_block=plan_block, diff=shown)
     _note_same_subject(mode, _sha256(subject))
-    findings = _review(cfg["checker"], prompt, mode)
-    _record(mode, worker, checker, subject, findings, plan_text, plan_path)
+    # The checker, then the backup if the checker cannot answer. The
+    # record names whichever answered; without a backup this is one
+    # pass, as before there was one
+    agents = _agents(cfg)
+    for i, entry in enumerate(agents):
+        nxt = agents[i + 1] if i + 1 < len(agents) else None
+        try:
+            findings = _review(entry, prompt, mode)
+        except agent.AgentError as exc:
+            if nxt is None:
+                raise
+            _unavailable(mode, entry, exc, nxt)
+            continue
+        if _record(mode, worker, entry["name"], subject, findings,
+                   plan_text, plan_path, nxt):
+            return
 
 
 def _note_same_subject(mode, digest):
@@ -2003,7 +2045,7 @@ def _note_same_subject(mode, digest):
 
 
 def _record(mode, worker, checker, subject, findings, plan_text,
-            plan_path=None):
+            plan_path=None, backup=None):
     """The check record: six header lines, the findings, and — on a
     check given a plan — the plan the checker saw, last (an empty one
     too, so its file is still named), under a mark that frames it:
@@ -2015,7 +2057,11 @@ def _record(mode, worker, checker, subject, findings, plan_text,
     the same landing re-reads by default. The findings are verbatim
     but for one character on one line shape: a findings line shaped
     like a plan mark (any shape) is indented one space, so the first
-    mark in a record this wrote is always its own."""
+    mark in a record this wrote is always its own.
+
+    A reply with no verdict line is kept as a stub; with a `backup`
+    entry still to try it returns False, the caller's cue to call it,
+    and otherwise it refuses. True when a review was recorded."""
     stamp = _filestamp()
     path = os.path.join(CHECKS, stamp + ".md")
     findings = _PLAN_MARK_TEXT.sub(lambda m: " " + m.group(0), findings)
@@ -2036,6 +2082,13 @@ def _record(mode, worker, checker, subject, findings, plan_text,
         stub = os.path.join(CHECKS, stamp + ".noverdict.md")
         _publish(stub, data)
         print(findings)
+        if backup is not None:
+            # a different command is not a retry: the reason a
+            # no-verdict reply is not re-asked is that the same
+            # command answers the same way
+            _falling_back({"name": checker}, "no verdict line", backup,
+                          stub)
+            return False
         raise SystemExit(
             "!! the reply carries no verdict line, so it is not a review.\n"
             "!! Recorded as %s, which binds nothing\n"
@@ -2045,6 +2098,11 @@ def _record(mode, worker, checker, subject, findings, plan_text,
     _publish(path, data)
     print(findings)
     print("\ncheck recorded: %s" % path)
+    _count(path)
+    return True
+
+
+def _count(path):
     # The count is visibility, not authorization — WORKFLOW.md holds the
     # ceiling it feeds. The guard soaks up an I/O fault: a check already
     # paid for must not fail over its own counter (it cannot hang —
@@ -2800,15 +2858,26 @@ def cmd_audit(args):
             else "%d of this repository's %d receipts%s"
                  % (len(paths), len(every), scope))
     receipts = "\n".join(texts[p] for p in paths)
-    note = agent.run(cfg["checker"], PROMPT_AUDIT.format(
-        sent=sent, receipts=receipts, log=_annotated_log()))
+    prompt = PROMPT_AUDIT.format(sent=sent, receipts=receipts,
+                                 log=_annotated_log())
+    agents = _agents(cfg)
+    for i, auditor in enumerate(agents):
+        try:
+            note = agent.run(auditor, prompt)
+            break
+        except agent.AgentError as exc:
+            # a call whose processes may still be running gets no
+            # backup beside it — the double spend `_review` refuses
+            if i + 1 == len(agents) or getattr(exc, "survivors", False):
+                raise
+            _falling_back(auditor, exc, agents[i + 1])
     stamp = _filestamp()
     path = os.path.join(AUDITS, stamp + ".md")
     # the same scope on the record, and the paths read: `_unaudited`
     # reads coverage off this block, so a later reader counting seven
     # paths against eight files on disk should not have to guess why
     _publish(path, ("# audit %s\nauditor: %s\nread: %d of %d receipts%s\n%s\n\n%s\n"
-                    % (stamp, cfg["checker"]["name"], len(paths), len(every),
+                    % (stamp, auditor["name"], len(paths), len(every),
                        scope, "".join("  %s\n" % p.replace(os.sep, "/")
                                       for p in paths).rstrip("\n"),
                        note)).encode("utf-8"))
@@ -3434,7 +3503,9 @@ def _queue_label(q):
 
 def _summary(cfg):
     print()
-    for role in ("worker", "checker"):
+    for role in ("worker", "checker", "backup"):
+        if role not in cfg:
+            continue
         e = cfg[role]
         print("  %-7s: %s — %s%s" % (role, e["name"], e["command"],
                                      " (timeout %ss)" % e["timeout"]

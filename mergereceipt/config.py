@@ -10,6 +10,11 @@ the seconds one call may take before it is abandoned; omitted,
 `agent.DEFAULT_TIMEOUT` applies. A `{session}` in a command is replaced
 per call with a name the tool mints — transport, nothing the record
 keeps. An unknown key is ignored.
+
+An optional third entry, `backup`, is an agent of the same shape that
+`check` and `audit` call when the checker cannot answer — a failed or
+timed-out call, or, in `check`, a reply with no verdict line. Absent, nothing falls
+back.
 """
 
 import json
@@ -54,7 +59,11 @@ def load():
     if not isinstance(cfg, dict):
         raise SystemExit("%s: not a JSON object at the top level%s"
                          % (PATH, REBUILD))
-    for role in ("worker", "checker"):
+    # `backup` is optional; present, it is held to the same rules, so a
+    # malformed one refuses here rather than at the outage it is for
+    for role in ("worker", "checker", "backup"):
+        if role == "backup" and role not in cfg:
+            continue
         entry = cfg.get(role)
         if not isinstance(entry, dict) or "name" not in entry or "command" not in entry:
             raise SystemExit("%s: %r needs a name and a command" % (PATH, role))

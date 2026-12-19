@@ -81,6 +81,26 @@ detached itself from the command is beyond that reach. `check` prints
 its budget as it starts, so a wrapper with its own foreground cap knows
 to background it.
 
+An optional `"backup"` entry, the same shape as the checker's (`name`,
+`command`, optional `timeout`), is the agent `check` and `audit` call
+when the checker cannot answer: a usage-limit window, a CLI that is
+not installed, a timeout (in `check`, after its one retry; `audit`
+does not retry), or — in `check` — a reply with no verdict line. A
+`!!` line says so as it happens, the failed call leaves a
+`<stamp>.unavailable.md` stub (or the `.noverdict.md` one) that binds
+nothing, and the check record names the backup as its checker, so the
+receipt's `checker:` line and `models:` counts describe the model that
+actually reviewed. Pick one on a different model than the worker: the
+receipt counts a backup that matches the worker `same-model`, as it
+does a checker. A checker whose processes could not be ended gets no
+backup beside it. Without a backup entry, a checker that cannot answer
+stops the check, as before.
+
+```json
+  "backup":  {"name": "claude/fable-5-2",
+              "command": "claude -p --model claude-fable-5-2"}
+```
+
 A `{session}` in a command is replaced per call with a throwaway name
 (as in `--session-id {session}`). An unknown key is ignored.
 
@@ -189,7 +209,9 @@ a check: `check` keeps it as a `<stamp>.noverdict.md` stub that binds
 nothing, and exits non-zero. It is not retried: the usual cause is
 something answering in the checker's place, such as a session hook
 printing "I'm online", and that answers the same way every time. Fix
-the command, then re-run.
+the command, then re-run. With a `backup` configured, the backup is
+asked instead — a different command, not a retry — and the stub stays
+on the record.
 
 **Every check is a fresh session.** A fresh reader cannot be anchored
 by its own past acceptance, and it catches defects in the fixes for

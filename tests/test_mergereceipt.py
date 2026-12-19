@@ -143,7 +143,7 @@ def git_init():
 
 def write_config(worker_name="fake/worker", checker_name="mock/checker",
                  gates=(), queue=None, checker_command=CHECKER,
-                 checker_timeout=None):
+                 checker_timeout=None, backup=None):
     os.makedirs(".mergereceipt", exist_ok=True)
     with open(config.PATH, "w") as fh:
         json.dump({"worker": {"name": worker_name, "command": "cat"},
@@ -151,6 +151,7 @@ def write_config(worker_name="fake/worker", checker_name="mock/checker",
                                "command": checker_command,
                                **({"timeout": checker_timeout}
                                   if checker_timeout else {})},
+                   **({"backup": backup} if backup else {}),
                    "gates": list(gates),
                    **({"queue": queue} if queue else {})}, fh)
 
@@ -6708,3 +6709,176 @@ def test_a_link_to_a_plan_is_followed(repo, capsys):
     for name in _stamps():
         assert "; from PLAN.md):\nplan via a link\n" in open(
             os.path.join(cli.CHECKS, name), encoding="utf-8").read()
+
+
+# --- the backup checker ------------------------------------------------------
+
+# a usage-limit refusal as `claude -p` gives one: the message on stdout, exit 1
+LIMITED = py("import sys; sys.stdin.read(); "
+             "print('You have hit your limit'); raise SystemExit(1)")
+BACKUP = {"name": "mock/backup", "command": CHECKER}
+
+
+def _bound():
+    return [n for n in os.listdir(cli.CHECKS) if cli._is_stamp(n)]
+
+
+def _stubs(kind):
+    return [n for n in os.listdir(cli.CHECKS) if n.endswith(kind)]
+
+
+def test_a_checker_that_cannot_answer_falls_back_to_the_backup(repo, capsys):
+    """An outage is not a stop: the backup reviews, its name is on the
+    record and the receipt, and the failed call leaves a stub that
+    binds and counts nothing."""
+    write_config(checker_command=LIMITED, backup=BACKUP)
+    (repo / "f.txt").write_text("changed\n")
+    run("check")
+    cap = capsys.readouterr()
+    assert ("!! checker mock/checker unavailable (mock/checker exited 1 / "
+            "You have hit your limit) — recorded as ") in cap.err
+    assert "falling back to backup mock/backup" in cap.err
+    assert "checker mock/backup: reviewing" in cap.out
+    assert "check 1;" in cap.out
+    (stub,) = _stubs(".unavailable.md")
+    assert not cli._is_stamp(stub)
+    body = open(os.path.join(cli.CHECKS, stub)).read()
+    assert "checker: mock/checker" in body and "You have hit your limit" in body
+    (rec,) = _bound()
+    assert "checker: mock/backup" in open(os.path.join(cli.CHECKS, rec)).read()
+    run("land", "covered")
+    receipt = _receipt("covered")
+    assert "checker: mock/backup" in receipt
+    assert "matches" in receipt
+
+
+def test_without_a_backup_a_failed_checker_stops_as_before(repo):
+    write_config(checker_command=LIMITED)
+    (repo / "f.txt").write_text("changed\n")
+    with pytest.raises(SystemExit) as exc:
+        run("check")
+    # the refusal on stdout is the error's tail now, not lost
+    assert "agent error: mock/checker exited 1" in str(exc.value)
+    assert "You have hit your limit" in str(exc.value)
+    assert not os.path.isdir(cli.CHECKS) or not os.listdir(cli.CHECKS)
+
+
+def test_the_backup_runs_after_the_second_timeout(repo, capsys):
+    write_config(checker_command=py("import time; time.sleep(5)"),
+                 checker_timeout=1, backup=BACKUP)
+    (repo / "f.txt").write_text("changed\n")
+    run("check")
+    assert "falling back to backup mock/backup" in capsys.readouterr().err
+    assert len(_stubs(".timeout.md")) == 2
+    assert len(_stubs(".unavailable.md")) == 1
+    assert len(_bound()) == 1
+
+
+def test_when_the_backup_fails_too_nothing_binds(repo):
+    write_config(checker_command=LIMITED,
+                 backup={"name": "mock/backup", "command": FALSE})
+    (repo / "f.txt").write_text("changed\n")
+    with pytest.raises(SystemExit) as exc:
+        run("check")
+    assert "agent error: mock/backup exited 1" in str(exc.value)
+    assert not _bound() and len(_stubs(".unavailable.md")) == 1
+
+
+def test_a_reply_with_no_verdict_falls_back_to_the_backup(repo, capsys):
+    """`codex exec` can exit 0 having said nothing a review says, so
+    exit status alone cannot be the trigger. The stub still records
+    the checker's answer."""
+    write_config(checker_command=MUTE_CHECKER, backup=BACKUP)
+    (repo / "f.txt").write_text("changed\n")
+    run("check")
+    cap = capsys.readouterr()
+    assert "unavailable (no verdict line)" in cap.err
+    assert "falling back to backup mock/backup" in cap.err
+    assert len(_stubs(".noverdict.md")) == 1
+    (rec,) = _bound()
+    assert "checker: mock/backup" in open(os.path.join(cli.CHECKS, rec)).read()
+    assert open("calls").read() == "x"
+
+
+def test_a_checker_that_may_still_be_running_gets_no_backup_beside_it(
+        repo, monkeypatch):
+    write_config(backup=BACKUP)
+    (repo / "f.txt").write_text("changed\n")
+    called = []
+
+    def fake(entry, prompt, timeout=None):
+        called.append(entry["name"])
+        raise agent.AgentTimeout(entry, 1, survivors=True, pid=1)
+    monkeypatch.setattr(agent, "run", fake)
+    with pytest.raises(SystemExit) as exc:
+        run("check")
+    assert "end those processes" in str(exc.value)
+    assert called == ["mock/checker"]
+
+
+@pytest.mark.parametrize("backup, said", [
+    ({"name": "a/b"}, "needs a name and a command"),
+    ("claude", "needs a name and a command"),
+    ({"name": "a\nb", "command": "x"}, "name is"),
+    ({"name": "a/b", "command": "x", "timeout": 0}, "timeout is"),
+])
+def test_a_malformed_backup_is_refused_at_load(repo, backup, said):
+    write_config(backup=backup)
+    with pytest.raises(SystemExit) as exc:
+        config.load()
+    assert "'backup'" in str(exc.value) and said in str(exc.value)
+
+
+def test_a_prompt_over_the_argv_cap_falls_back_to_the_backup(
+        repo, monkeypatch, capsys):
+    """The one agent error raised before anything starts: a `$(cat)`
+    checker refused on size, a stdin backup reviews."""
+    write_config(checker_command="x \"$(cat)\"", backup=BACKUP)
+    monkeypatch.setattr(agent, "argv_cap",
+                        lambda command: 8 if "$(cat)" in command else None)
+    (repo / "f.txt").write_text("changed\n")
+    run("check")
+    assert "through $(cat) as one argument" in capsys.readouterr().err
+    (rec,) = _bound()
+    assert "checker: mock/backup" in open(os.path.join(cli.CHECKS, rec)).read()
+
+
+def test_audit_falls_back_to_the_backup(repo, capsys):
+    (repo / "f.txt").write_text("changed\n")
+    run("check")
+    run("land", "seven")
+    write_config(checker_command=LIMITED, backup=BACKUP)
+    capsys.readouterr()
+    run("audit")
+    assert "falling back to backup mock/backup" in capsys.readouterr().err
+    (note,) = os.listdir(cli.AUDITS)
+    assert "auditor: mock/backup" in open(os.path.join(cli.AUDITS, note)).read()
+
+
+def test_audit_starts_no_backup_beside_a_checker_still_running(
+        repo, monkeypatch):
+    (repo / "f.txt").write_text("changed\n")
+    run("check")
+    run("land", "seven")
+    write_config(backup=BACKUP)
+    called = []
+
+    def fake(entry, prompt, timeout=None):
+        called.append(entry["name"])
+        raise agent.AgentTimeout(entry, 1, survivors=True, pid=1)
+    monkeypatch.setattr(agent, "run", fake)
+    with pytest.raises(SystemExit) as exc:
+        run("audit")
+    assert "could not be ended" in str(exc.value)
+    assert called == ["mock/checker"]
+
+
+def test_init_force_keeps_the_backup(tmp_path, monkeypatch, capsys):
+    backup = {"name": "spare/model", "command": "spare --check",
+              "timeout": 600}
+    force_repo(tmp_path, monkeypatch, backup=backup)
+    enter_through(monkeypatch)
+    run("init", "--force", "--no-ping", "--no-agent-docs")
+    assert config.load()["backup"] == backup
+    assert "backup : spare/model — spare --check (timeout 600s)" in \
+        capsys.readouterr().out

@@ -196,6 +196,10 @@ def run(entry, prompt, timeout=None):
         raise
     out, err = text(out), text(err)
     if proc.returncode != 0:
-        tail = "\n".join(err.strip().splitlines()[-5:])
+        # stderr's last lines, then stdout's: `claude -p` prints its
+        # usage-limit refusal on stdout, and a banner on stderr must
+        # not hide it
+        tail = "\n".join(err.strip().splitlines()[-5:]
+                         + out.strip().splitlines()[-5:])
         raise AgentError("%s exited %d\n%s" % (entry["name"], proc.returncode, tail))
     return out.strip()
